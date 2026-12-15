@@ -1,0 +1,15 @@
+# Compiled binaries & installers
+*.exe
+*.dll
+*.pdb
+*.ico
+
+# Build, temp, and runtime artifacts
+*.tmp
+*.log
+*.ini
+bin/
+obj/
+out/
+dist/
+installer/stage/
