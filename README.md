@@ -1,26 +1,24 @@
 # ASUS ExpertBook B1402CBA — Native Hardware, Thermal & Battery Care Tray + OSD
 
-Lightweight, zero-bloat native Windows 11 background tray and On-Screen Display (OSD) utility built specifically for the **ASUS ExpertBook B1402CBA (Intel Core i3-1215U)** using only the stock **ASUS System Control Interface** driver (`root\wmi` -> `AsusAtkWmi_WMNB` and `ASUSOptimization`), Core Audio, and Win32 hooks (~2–10 MB working set, 0% idle CPU).
+Lightweight, zero-bloat native Windows 11 background tray and On-Screen Display (OSD) utility built for the **ASUS ExpertBook B1402CBA (Intel Core i3-1215U)**—designed as a direct replacement for the **MyASUS OSD** on debloated Windows builds or systems where Microsoft Store is absent and MyASUS cannot be installed. Uses only the stock **ASUS System Control Interface** driver (`root\wmi` -> `AsusAtkWmi_WMNB` and `ASUSOptimization`), Core Audio, and Win32 hooks (~2–10 MB working set, 0% idle CPU).
 
-## Hardware & Keyboard OSD Indicators
+All indicators render in a single reusable, click-through, semi-transparent black-and-white rounded square OSD (`~132x132 px`, non-obstructive dark glass tint with white border & drop-shadowed glyphs) and can be individually toggled from the **`OSD Notifications`** tray submenu.
 
-All indicators render in a single reusable, click-through, semi-transparent black-and-white rounded square OSD (`OsdOverlayForm`, ~132x132 px, ~31% dark glass tint with crisp white border & drop-shadowed white vector glyphs so underlying text stays readable while typing) and can be individually enabled or disabled via the **`OSD Notifications`** tray submenu (saved in `C:\ProgramData\ExpertBookOSD\ExpertBookOSD.ini`, all enabled by default):
+## UI Preview
 
-### UI Preview
-
-#### Thermal / Fan Modes (`Fn + F`)
+### Thermal / Fan Modes (`Fn + F`)
 
 | Standard (`0`) | Whisper (`1`) | Performance (`2`) |
 | :---: | :---: | :---: |
 | ![Standard](img/mode-standard.png) | ![Whisper](img/mode-whisper.png) | ![Performance](img/mode-performance.png) |
 
-#### Battery Care (`0x00120057`) & AC Power Status
+### Battery Care (`0x00120057`) & AC Power Status
 
 | Battery Care 80% | Full Capacity 100% | Plugged In | On Battery |
 | :---: | :---: | :---: | :---: |
 | ![Battery Care 80%](img/batterycare-on.png) | ![Full Capacity 100%](img/batterycare-off.png) | ![Plugged In](img/plugged-in.png) | ![On Battery](img/on-battery.png) |
 
-#### Hardware & Keyboard Toggles
+### Hardware & Keyboard Toggles
 
 | Touchpad On (`Fn + F6`) | Touchpad Off (`Fn + F6`) | Backlight On (`Fn + F7`) | Backlight Off (`Fn + F7`) |
 | :---: | :---: | :---: | :---: |
@@ -33,18 +31,6 @@ All indicators render in a single reusable, click-through, semi-transparent blac
 | Caps Lock On | Caps Lock Off | Insert On | Insert Off |
 | :---: | :---: | :---: | :---: |
 | ![Caps Lock On](img/caps-on.png) | ![Caps Lock Off](img/caps-off.png) | ![Insert On](img/insert-on.png) | ![Insert Off](img/insert-off.png) |
-
-### Supported Indicators Summary
-
-1. **Thermal / Fan Policy (`Fn + F` — `0x00110019`):** `Standard` (`0` — `AUTO` emblem surrounded by snowflakes), `Whisper` (`1` — power-saving leaf), `Performance` (`2` — lightning bolt)
-2. **Battery Care (`0x00120057`):** `Battery Care 80%` / `Full Capacity 100%`
-3. **Touchpad (`Fn + F6`):** `Touchpad On` / `Touchpad Off` (monitors `Customization.ini` `[Touchpad]`, `HKCU\...\PrecisionTouchPad\Status`, and WMI `0x00100021`)
-4. **Keyboard Backlight (`Fn + F7`):** `Backlight On` / `Backlight Off` (monitors binary WMI `DSTS(0x00050021)` / `0x00100021`, `KeybdLightLevel`, and `Customization.ini`)
-5. **Microphone Mute (`Fn + F9`):** `Mic Active` / `Mic Muted` (zero-polling Core Audio `IMMDeviceEnumerator` -> `eCapture` `IAudioEndpointVolumeCallback`)
-6. **Caps Lock:** `Caps Lock On` / `Caps Lock Off` with Padlock-`A` glyph (zero-polling `WH_KEYBOARD_LL` hook on `VK_CAPITAL`)
-7. **Insert Mode:** `Insert On` / `Insert Off` (zero-polling `WH_KEYBOARD_LL` hook on unmodified `VK_INSERT`, ignoring `Ctrl+Insert` / `Shift+Insert`)
-8. **Fn Lock (`Fn + Esc`):** `Fn Lock On` / `Fn Lock Off` (monitors `Customization.ini` `[FunctionKeyLock]`, `FnSwitch`, and WMI `0x00100023`)
-9. **AC Power / Battery Status:** `Plugged In` / `On Battery` (zero-polling `GUID_ACDC_POWER_SOURCE` / `WM_POWERBROADCAST` + `SystemEvents.PowerModeChanged` state-transition listener)
 
 ## Verified Hardware & System-Wide Persistence
 
