@@ -6,6 +6,36 @@ Lightweight, zero-bloat native Windows 11 background tray and On-Screen Display 
 
 All indicators render in a single reusable, click-through, semi-transparent black-and-white rounded square OSD (`OsdOverlayForm`, ~132x132 px, ~31% dark glass tint with crisp white border & drop-shadowed white vector glyphs so underlying text stays readable while typing) and can be individually enabled or disabled via the **`OSD Notifications`** tray submenu (saved in `C:\ProgramData\ExpertBookOSD\ExpertBookOSD.ini`, all enabled by default):
 
+### UI Preview
+
+#### Thermal / Fan Modes (`Fn + F`)
+
+| Standard (`0`) | Whisper (`1`) | Performance (`2`) |
+| :---: | :---: | :---: |
+| ![Standard](img/mode-standard.png) | ![Whisper](img/mode-whisper.png) | ![Performance](img/mode-performance.png) |
+
+#### Battery Care (`0x00120057`) & AC Power Status
+
+| Battery Care 80% | Full Capacity 100% | Plugged In | On Battery |
+| :---: | :---: | :---: | :---: |
+| ![Battery Care 80%](img/batterycare-on.png) | ![Full Capacity 100%](img/batterycare-off.png) | ![Plugged In](img/plugged-in.png) | ![On Battery](img/on-battery.png) |
+
+#### Hardware & Keyboard Toggles
+
+| Touchpad On (`Fn + F6`) | Touchpad Off (`Fn + F6`) | Backlight On (`Fn + F7`) | Backlight Off (`Fn + F7`) |
+| :---: | :---: | :---: | :---: |
+| ![Touchpad On](img/touchpad-on.png) | ![Touchpad Off](img/touchpad-off.png) | ![Backlight On](img/backlit-on.png) | ![Backlight Off](img/backlit-off.png) |
+
+| Mic Active (`Fn + F9`) | Mic Muted (`Fn + F9`) | Fn Lock On (`Fn + Esc`) | Fn Lock Off (`Fn + Esc`) |
+| :---: | :---: | :---: | :---: |
+| ![Mic Active](img/mic-on.png) | ![Mic Muted](img/mic-off.png) | ![Fn Lock On](img/fn-lock.png) | ![Fn Lock Off](img/fn-unlock.png) |
+
+| Caps Lock On | Caps Lock Off | Insert On | Insert Off |
+| :---: | :---: | :---: | :---: |
+| ![Caps Lock On](img/caps-on.png) | ![Caps Lock Off](img/caps-off.png) | ![Insert On](img/insert-on.png) | ![Insert Off](img/insert-off.png) |
+
+### Supported Indicators Summary
+
 1. **Thermal / Fan Policy (`Fn + F` — `0x00110019`):** `Standard` (`0` — `AUTO` emblem surrounded by snowflakes), `Whisper` (`1` — power-saving leaf), `Performance` (`2` — lightning bolt)
 2. **Battery Care (`0x00120057`):** `Battery Care 80%` / `Full Capacity 100%`
 3. **Touchpad (`Fn + F6`):** `Touchpad On` / `Touchpad Off` (monitors `Customization.ini` `[Touchpad]`, `HKCU\...\PrecisionTouchPad\Status`, and WMI `0x00100021`)
