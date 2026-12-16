@@ -1,6 +1,6 @@
 # ASUS ExpertBook B1402CBA — Native Hardware, Thermal & Battery Care Tray + OSD
 
-Lightweight, zero-bloat native Windows 11 background tray and On-Screen Display (OSD) utility built for the **ASUS ExpertBook B1402CBA (Intel Core i3-1215U)**—designed as a direct replacement for the **MyASUS OSD** on debloated Windows builds or systems where Microsoft Store is absent and MyASUS cannot be installed. Uses only the stock **ASUS System Control Interface** driver (`root\wmi` -> `AsusAtkWmi_WMNB` and `ASUSOptimization`), Core Audio, and Win32 hooks (~2–10 MB working set, 0% idle CPU).
+Lightweight, zero-bloat native Windows 11 background tray and On-Screen Display (OSD) utility built for the **ASUS ExpertBook B1402CBA**—designed as a direct replacement for the **MyASUS OSD** on debloated Windows builds or systems where Microsoft Store is absent and MyASUS cannot be installed. Uses only the stock **ASUS System Control Interface** driver (`root\wmi` -> `AsusAtkWmi_WMNB` and `ASUSOptimization`), Core Audio, and Win32 hooks (~2–10 MB working set, 0% idle CPU).
 
 All indicators render in a single reusable, click-through, semi-transparent black-and-white rounded square OSD (`~132x132 px`, non-obstructive dark glass tint with white border & drop-shadowed glyphs) and can be individually toggled from the **`OSD Notifications`** tray submenu.
 
