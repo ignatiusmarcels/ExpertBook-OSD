@@ -290,6 +290,10 @@ namespace ExpertBookOSD
             sb.AppendLine("      <Enabled>true</Enabled>");
             sb.AppendLine("      <Subscription>&lt;QueryList&gt;&lt;Query Id=\"0\" Path=\"System\"&gt;&lt;Select Path=\"System\"&gt;*[System[Provider[@Name='Microsoft-Windows-Power-Troubleshooter'] and EventID=1]]&lt;/Select&gt;&lt;/Query&gt;&lt;/QueryList&gt;</Subscription>");
             sb.AppendLine("    </EventTrigger>");
+            sb.AppendLine("    <EventTrigger>");
+            sb.AppendLine("      <Enabled>true</Enabled>");
+            sb.AppendLine("      <Subscription>&lt;QueryList&gt;&lt;Query Id=\"0\" Path=\"System\"&gt;&lt;Select Path=\"System\"&gt;*[System[Provider[@Name='Microsoft-Windows-Kernel-Power'] and EventID=507]]&lt;/Select&gt;&lt;/Query&gt;&lt;/QueryList&gt;</Subscription>");
+            sb.AppendLine("    </EventTrigger>");
             sb.AppendLine("  </Triggers>");
             sb.AppendLine("  <Principals>");
             sb.AppendLine("    <Principal id=\"Author\">");

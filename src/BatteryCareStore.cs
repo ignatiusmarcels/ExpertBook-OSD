@@ -1,7 +1,9 @@
 using System;
+using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Threading;
 using Microsoft.Win32;
 
 namespace ExpertBookOSD
@@ -18,19 +20,26 @@ namespace ExpertBookOSD
     ///   2. C:\ProgramData\ASUS\ASUS System Control Interface\AsusOptimization\Customization.ini
     ///        -> [BatteryHealthCharging] version=3, value=80|100
     ///   3. WMI root\wmi -> AsusAtkWmi_WMNB -> DEVS(0x00120057, 80|100)
-    ///   4. Local fallback ExpertBookOSD.ini -> BatteryCareLimit=80|100
+    ///   4. Shared ExpertBookOSD.ini -> BatteryCareLimit=80|100
+    ///   5. Optional background restart of ASUSOptimization service on manual toggles so its in-memory
+    ///      g_ChargingRate cache never pushes a stale 100% value back to the EC later.
     /// </summary>
     public static class BatteryCareStore
     {
         public const string AsusHotkeyRegSubKey =
             @"SOFTWARE\ASUS\ASUS System Control Interface\AsusOptimization\ASUS Keyboard Hotkeys";
         public const string ChargingRateValueName = "ChargingRate";
+        private const string AsusOptimizationServiceName = "ASUSOptimization";
 
         public static readonly string AsusCustomizationIniPath = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
             @"ASUS\ASUS System Control Interface\AsusOptimization\Customization.ini");
 
         private const string CustomizationSection = "BatteryHealthCharging";
+
+        private static readonly object _serviceSyncLock = new object();
+        private static int _pendingServiceSyncLimit = -1;
+        private static int _serviceSyncRunning;
 
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
         private static extern bool WritePrivateProfileString(
@@ -76,13 +85,23 @@ namespace ExpertBookOSD
         }
 
         /// <summary>
+        /// Atomically writes the target Battery Care threshold (80 or 100) to all 4 stores
+        /// and asynchronously restarts ASUSOptimization so its in-memory cache stays in sync.
+        /// </summary>
+        public static bool ApplySystemWide(AsusWmiController wmi, AppConfig config, int limitPercent)
+        {
+            return ApplySystemWide(wmi, config, limitPercent, true);
+        }
+
+        /// <summary>
         /// Atomically writes the target Battery Care threshold (80 or 100) to:
         ///   1. HKLM\...\ASUS Keyboard Hotkeys\ChargingRate (REG_DWORD)
         ///   2. C:\ProgramData\...\Customization.ini ([BatteryHealthCharging] version=3, value=80|100)
         ///   3. ASUS ACPI WMI EC register DEVS(0x00120057, 80|100)
-        ///   4. Local ExpertBookOSD.ini mirror
+        ///   4. Shared ExpertBookOSD.ini mirror
+        /// Optionally restarts ASUSOptimization asynchronously to reload its in-memory g_ChargingRate.
         /// </summary>
-        public static bool ApplySystemWide(AsusWmiController wmi, AppConfig config, int limitPercent)
+        public static bool ApplySystemWide(AsusWmiController wmi, AppConfig config, int limitPercent, bool syncAsusService)
         {
             int normalized = AppConfig.NormalizeBatteryLimit(limitPercent);
 
@@ -93,18 +112,7 @@ namespace ExpertBookOSD
             TryWriteCustomizationIni(normalized);
 
             // 3. Apply directly to EC hardware via WMI DEVS(0x00120057, 80|100)
-            bool wmiOk = false;
-            if (wmi != null)
-            {
-                wmiOk = wmi.TrySetBatteryCareLimit(normalized);
-            }
-            else
-            {
-                using (AsusWmiController tempWmi = new AsusWmiController())
-                {
-                    wmiOk = tempWmi.TrySetBatteryCareLimit(normalized);
-                }
-            }
+            bool wmiOk = ApplyWmiLimit(wmi, normalized);
 
             // 4. Re-affirm Customization.ini & HKLM after DEVS in case ASUS driver hook touched either
             TryWriteCustomizationIni(normalized);
@@ -113,7 +121,7 @@ namespace ExpertBookOSD
                 TryWriteRegistryChargingRate(normalized);
             }
 
-            // 5. Mirror into local ExpertBookOSD.ini
+            // 5. Mirror into shared ExpertBookOSD.ini
             if (config != null)
             {
                 config.BatteryCareLimit = normalized;
@@ -121,7 +129,26 @@ namespace ExpertBookOSD
                 config.Save();
             }
 
+            // 6. Restart ASUSOptimization asynchronously so its in-memory cache matches HKLM ChargingRate
+            if (syncAsusService && wmiOk)
+            {
+                RestartAsusOptimizationServiceAsync(normalized);
+            }
+
             return wmiOk;
+        }
+
+        /// <summary>
+        /// Silently re-enforces HKLM ChargingRate, Customization.ini, and EC DEVS(0x00120057, limit)
+        /// without touching ExpertBookOSD.ini or restarting ASUSOptimization.
+        /// Used by self-healing guards, AC plug-in retries, and delayed post-wake enforcement.
+        /// </summary>
+        public static void EnforceLimitSilent(AsusWmiController wmi, int limitPercent)
+        {
+            int normalized = AppConfig.NormalizeBatteryLimit(limitPercent);
+            TryWriteRegistryChargingRate(normalized);
+            TryWriteCustomizationIni(normalized);
+            ApplyWmiLimit(wmi, normalized);
         }
 
         /// <summary>
@@ -132,20 +159,7 @@ namespace ExpertBookOSD
         {
             int activeLimit = ReadSystemLimit(config);
 
-            TryWriteRegistryChargingRate(activeLimit);
-            TryWriteCustomizationIni(activeLimit);
-
-            if (wmi != null)
-            {
-                wmi.TrySetBatteryCareLimit(activeLimit);
-            }
-            else
-            {
-                using (AsusWmiController tempWmi = new AsusWmiController())
-                {
-                    tempWmi.TrySetBatteryCareLimit(activeLimit);
-                }
-            }
+            EnforceLimitSilent(wmi, activeLimit);
 
             if (config != null)
             {
@@ -158,6 +172,174 @@ namespace ExpertBookOSD
             }
 
             return activeLimit;
+        }
+
+        /// <summary>
+        /// Coalesces and runs a background non-blocking restart of ASUSOptimization so its in-memory
+        /// g_ChargingRate reloads the newly written HKLM\...\ChargingRate value, then re-affirms EC.
+        /// </summary>
+        public static void RestartAsusOptimizationServiceAsync(int expectedLimit)
+        {
+            int normalized = AppConfig.NormalizeBatteryLimit(expectedLimit);
+            lock (_serviceSyncLock)
+            {
+                _pendingServiceSyncLimit = normalized;
+            }
+
+            if (Interlocked.CompareExchange(ref _serviceSyncRunning, 1, 0) != 0)
+            {
+                // Worker already in flight; it will pick up _pendingServiceSyncLimit before exiting.
+                return;
+            }
+
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                try
+                {
+                    while (true)
+                    {
+                        int targetLimit;
+                        lock (_serviceSyncLock)
+                        {
+                            targetLimit = _pendingServiceSyncLimit;
+                            _pendingServiceSyncLimit = -1;
+                        }
+
+                        if (targetLimit < 0)
+                            break;
+
+                        PerformAsusServiceSync(targetLimit);
+                    }
+                }
+                catch
+                {
+                }
+                finally
+                {
+                    Interlocked.Exchange(ref _serviceSyncRunning, 0);
+
+                    // Close the check-then-exit race if another toggle arrived right before clearing the flag
+                    int leftover;
+                    lock (_serviceSyncLock)
+                    {
+                        leftover = _pendingServiceSyncLimit;
+                    }
+                    if (leftover >= 0)
+                    {
+                        RestartAsusOptimizationServiceAsync(leftover);
+                    }
+                }
+            });
+        }
+
+        /// <summary>
+        /// Synchronously restarts ASUSOptimization so its in-memory g_ChargingRate reloads
+        /// HKLM\...\ChargingRate, then re-affirms EC. Intended for short-lived CLI invocations (--battery).
+        /// </summary>
+        public static void SyncAsusOptimizationServiceBlocking(int expectedLimit)
+        {
+            try
+            {
+                PerformAsusServiceSync(expectedLimit);
+            }
+            catch
+            {
+            }
+        }
+
+        private static void PerformAsusServiceSync(int expectedLimit)
+        {
+            int normalized = AppConfig.NormalizeBatteryLimit(expectedLimit);
+
+            // Stop ASUSOptimization cleanly (up to 4s)
+            RunScCommand("stop " + AsusOptimizationServiceName);
+            WaitForServiceState("STOPPED", 4000);
+
+            // Start ASUSOptimization so it re-reads HKLM ChargingRate into memory (up to 4s)
+            RunScCommand("start " + AsusOptimizationServiceName);
+            WaitForServiceState("RUNNING", 4000);
+
+            // Give service init ~800ms to finish loading ChargingRate and applying boot checks
+            Thread.Sleep(800);
+
+            // Use the latest requested target in case user toggled again while the service restarted
+            int finalLimit = ReadLatestTargetLimit(normalized);
+            ApplyWmiLimit(null, finalLimit);
+        }
+
+        private static int ReadLatestTargetLimit(int fallbackLimit)
+        {
+            lock (_serviceSyncLock)
+            {
+                if (AppConfig.IsValidBatteryLimit(_pendingServiceSyncLimit))
+                    return _pendingServiceSyncLimit;
+            }
+
+            int regRate;
+            if (TryReadRegistryChargingRate(out regRate))
+                return regRate;
+
+            return fallbackLimit;
+        }
+
+        private static void WaitForServiceState(string desiredState, int timeoutMs)
+        {
+            int waited = 0;
+            const int pollStepMs = 150;
+
+            while (waited < timeoutMs)
+            {
+                string output = RunScCommand("query " + AsusOptimizationServiceName);
+                if (!string.IsNullOrEmpty(output) &&
+                    output.IndexOf(desiredState, StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    return;
+                }
+
+                Thread.Sleep(pollStepMs);
+                waited += pollStepMs;
+            }
+        }
+
+        private static string RunScCommand(string arguments)
+        {
+            try
+            {
+                ProcessStartInfo psi = new ProcessStartInfo();
+                psi.FileName = "sc.exe";
+                psi.Arguments = arguments;
+                psi.CreateNoWindow = true;
+                psi.UseShellExecute = false;
+                psi.RedirectStandardOutput = true;
+                psi.RedirectStandardError = true;
+
+                using (Process proc = Process.Start(psi))
+                {
+                    if (proc == null)
+                        return string.Empty;
+
+                    string output = proc.StandardOutput.ReadToEnd();
+                    proc.WaitForExit(5000);
+                    return output;
+                }
+            }
+            catch
+            {
+                return string.Empty;
+            }
+        }
+
+        private static bool ApplyWmiLimit(AsusWmiController wmi, int normalizedLimit)
+        {
+            if (wmi != null)
+            {
+                return wmi.TrySetBatteryCareLimit(normalizedLimit);
+            }
+
+            using (AsusWmiController tempWmi = new AsusWmiController())
+            {
+                return tempWmi.TrySetBatteryCareLimit(normalizedLimit);
+            }
         }
 
         public static bool TryReadRegistryChargingRate(out int limitPercent)

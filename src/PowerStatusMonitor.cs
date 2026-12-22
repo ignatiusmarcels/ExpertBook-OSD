@@ -18,12 +18,30 @@ namespace ExpertBookOSD
         }
     }
 
+    public sealed class BatteryChargeObservationEventArgs : EventArgs
+    {
+        public bool IsOnline { get; private set; }
+        public bool IsCharging { get; private set; }
+        public int BatteryPercent { get; private set; }
+
+        public BatteryChargeObservationEventArgs(bool isOnline, bool isCharging, int batteryPercent)
+        {
+            IsOnline = isOnline;
+            IsCharging = isCharging;
+            BatteryPercent = batteryPercent;
+        }
+    }
+
     /// <summary>
     /// Zero-polling, event-driven AC Power / Battery status monitor:
     /// - Listens to Windows power broadcasts (SystemEvents.PowerModeChanged + Win32 RegisterPowerSettingNotification
-    ///   for GUID_ACDC_POWER_SOURCE / WM_POWERBROADCAST on the hidden overlay window).
+    ///   for GUID_ACDC_POWER_SOURCE and GUID_CONSOLE_DISPLAY_STATE on the hidden overlay window).
     /// - Tracks the last known PowerLineStatus (Online vs Offline) so the OSD fires ONLY on actual
     ///   charger connect/disconnect transitions — never on boot, sleep/hibernate resume, or battery % ticks.
+    /// - Exposes silent self-healing signals for Battery Care 80% persistence:
+    ///     * BatteryChargeObserved (when Online &amp; Charging &amp; >= 80%, even while locked)
+    ///     * SystemSuspending (PBT_APMSUSPEND / PowerModes.Suspend)
+    ///     * ModernStandbyExited (display turning back on 0 -> 1, debounced 5s)
     /// </summary>
     public sealed class PowerStatusMonitor : IDisposable
     {
@@ -35,22 +53,35 @@ namespace ExpertBookOSD
         public const int PBT_POWERSETTINGCHANGE = 0x8013;
 
         private const int DEVICE_NOTIFY_WINDOW_HANDLE = 0x00000000;
+        private const long ModernStandbyExitCooldownTicks = TimeSpan.TicksPerSecond * 5;
 
         // GUID_ACDC_POWER_SOURCE = {5D3E9A59-E9D5-4B00-A6BD-FF34FF516548}
         private static readonly Guid GuidAcDcPowerSource =
             new Guid(0x5d3e9a59, 0xe9d5, 0x4b00, 0xa6, 0xbd, 0xff, 0x34, 0xff, 0x51, 0x65, 0x48);
 
+        // GUID_CONSOLE_DISPLAY_STATE = {6FE69556-704A-47A0-8F24-C28D936FDA47}
+        private static readonly Guid GuidConsoleDisplayState =
+            new Guid(0x6fe69556, 0x704a, 0x47a0, 0x8f, 0x24, 0xc2, 0x8d, 0x93, 0x6f, 0xda, 0x47);
+
         private readonly SynchronizationContext _uiSync;
         private readonly object _stateLock = new object();
         private IntPtr _powerNotifyHandle;
+        private IntPtr _displayNotifyHandle;
 
         // -1 = uninitialized, 0 = Offline (On Battery), 1 = Online (Plugged In)
         private int _lastLineState = -1;
+        // -1 = uninitialized, 0 = Off, 1 = On, 2 = Dimmed
+        private int _lastDisplayState = -1;
         private long _suppressUntilUtcTicks;
+        private long _lastModernStandbyExitUtcTicks;
         private volatile bool _isPaused;
+        private volatile bool _isSuspended;
         private volatile bool _disposed;
 
         public event EventHandler<PowerStatusChangedEventArgs> PowerStatusChanged;
+        public event EventHandler<BatteryChargeObservationEventArgs> BatteryChargeObserved;
+        public event EventHandler SystemSuspending;
+        public event EventHandler ModernStandbyExited;
 
         public PowerStatusMonitor(SynchronizationContext uiSync)
         {
@@ -69,15 +100,28 @@ namespace ExpertBookOSD
             {
                 try
                 {
-                    Guid guid = GuidAcDcPowerSource;
+                    Guid acdcGuid = GuidAcDcPowerSource;
                     _powerNotifyHandle = RegisterPowerSettingNotification(
                         targetWindowHandle,
-                        ref guid,
+                        ref acdcGuid,
                         DEVICE_NOTIFY_WINDOW_HANDLE);
                 }
                 catch
                 {
                     _powerNotifyHandle = IntPtr.Zero;
+                }
+
+                try
+                {
+                    Guid displayGuid = GuidConsoleDisplayState;
+                    _displayNotifyHandle = RegisterPowerSettingNotification(
+                        targetWindowHandle,
+                        ref displayGuid,
+                        DEVICE_NOTIFY_WINDOW_HANDLE);
+                }
+                catch
+                {
+                    _displayNotifyHandle = IntPtr.Zero;
                 }
             }
 
@@ -88,7 +132,7 @@ namespace ExpertBookOSD
         /// <summary>
         /// Called directly from OsdOverlayForm.WndProc when WM_POWERBROADCAST arrives.
         /// </summary>
-        public void HandlePowerBroadcast(int wParam)
+        public void HandlePowerBroadcast(int wParam, IntPtr lParam)
         {
             if (_disposed)
                 return;
@@ -96,6 +140,7 @@ namespace ExpertBookOSD
             if (wParam == PBT_APMSUSPEND)
             {
                 PauseAndSuppressForSleep();
+                RaiseSystemSuspendingSync();
                 return;
             }
 
@@ -105,9 +150,74 @@ namespace ExpertBookOSD
                 return;
             }
 
-            if (wParam == PBT_APMPOWERSTATUSCHANGE || wParam == PBT_POWERSETTINGCHANGE)
+            if (wParam == PBT_POWERSETTINGCHANGE)
             {
-                EvaluatePowerLineTransition();
+                if (lParam != IntPtr.Zero)
+                {
+                    try
+                    {
+                        byte[] guidBytes = new byte[16];
+                        Marshal.Copy(lParam, guidBytes, 0, 16);
+                        Guid settingGuid = new Guid(guidBytes);
+                        uint dataLen = unchecked((uint)Marshal.ReadInt32(lParam, 16));
+
+                        if (settingGuid == GuidConsoleDisplayState && dataLen >= 1)
+                        {
+                            int displayState = Marshal.ReadByte(lParam, 20);
+                            HandleConsoleDisplayStateChanged(displayState);
+                            return;
+                        }
+                    }
+                    catch
+                    {
+                    }
+                }
+
+                EvaluatePowerStatus(true);
+                return;
+            }
+
+            if (wParam == PBT_APMPOWERSTATUSCHANGE)
+            {
+                EvaluatePowerStatus(true);
+            }
+        }
+
+        private void HandleConsoleDisplayStateChanged(int displayState)
+        {
+            bool exitedOff = false;
+            lock (_stateLock)
+            {
+                if (_disposed)
+                    return;
+
+                int prev = _lastDisplayState;
+                _lastDisplayState = displayState;
+
+                if (prev == 0 && displayState == 1)
+                {
+                    long now = DateTime.UtcNow.Ticks;
+                    if (now - _lastModernStandbyExitUtcTicks >= ModernStandbyExitCooldownTicks)
+                    {
+                        _lastModernStandbyExitUtcTicks = now;
+                        exitedOff = true;
+                    }
+                }
+            }
+
+            if (exitedOff)
+            {
+                _uiSync.Post(s =>
+                {
+                    if (_disposed)
+                        return;
+
+                    EventHandler handler = ModernStandbyExited;
+                    if (handler != null)
+                    {
+                        handler(this, EventArgs.Empty);
+                    }
+                }, null);
             }
         }
 
@@ -119,6 +229,7 @@ namespace ExpertBookOSD
             if (e.Mode == PowerModes.Suspend)
             {
                 PauseAndSuppressForSleep();
+                RaiseSystemSuspendingSync();
             }
             else if (e.Mode == PowerModes.Resume)
             {
@@ -126,7 +237,16 @@ namespace ExpertBookOSD
             }
             else if (e.Mode == PowerModes.StatusChange)
             {
-                EvaluatePowerLineTransition();
+                EvaluatePowerStatus(true);
+            }
+        }
+
+        private void RaiseSystemSuspendingSync()
+        {
+            EventHandler handler = SystemSuspending;
+            if (handler != null)
+            {
+                try { handler(this, EventArgs.Empty); } catch { }
             }
         }
 
@@ -151,6 +271,7 @@ namespace ExpertBookOSD
         {
             lock (_stateLock)
             {
+                _isSuspended = true;
                 _isPaused = true;
                 _suppressUntilUtcTicks = DateTime.UtcNow.AddSeconds(3).Ticks;
             }
@@ -161,10 +282,12 @@ namespace ExpertBookOSD
             lock (_stateLock)
             {
                 // Suppress redundant post-wake power broadcasts for 2.2s and refresh baseline silently
+                _isSuspended = false;
                 _suppressUntilUtcTicks = DateTime.UtcNow.AddMilliseconds(2200).Ticks;
                 int state;
                 int pct;
-                if (TryReadPowerStatus(out state, out pct))
+                bool isCharging;
+                if (TryReadPowerStatus(out state, out pct, out isCharging))
                 {
                     _lastLineState = state;
                 }
@@ -178,17 +301,20 @@ namespace ExpertBookOSD
             {
                 int state;
                 int pct;
-                if (TryReadPowerStatus(out state, out pct))
+                bool isCharging;
+                if (TryReadPowerStatus(out state, out pct, out isCharging))
                 {
                     _lastLineState = state;
                 }
             }
         }
 
-        private void EvaluatePowerLineTransition()
+        private void EvaluatePowerStatus(bool checkChargingGuard)
         {
-            bool shouldNotify = false;
+            bool shouldNotifyOsd = false;
             bool isPluggedIn = false;
+            bool shouldNotifyGuard = false;
+            bool isCharging = false;
             int batteryPct = -1;
 
             lock (_stateLock)
@@ -198,33 +324,54 @@ namespace ExpertBookOSD
 
                 int currentState;
                 int currentPct;
-                if (!TryReadPowerStatus(out currentState, out currentPct))
+                bool currentCharging;
+                if (!TryReadPowerStatus(out currentState, out currentPct, out currentCharging))
                     return;
 
-                // During sleep/resume suppression window or while locked, silently keep baseline synced
+                batteryPct = currentPct;
+                isCharging = currentCharging;
+
+                // Self-healing guard runs even while the workstation is locked at the lock screen,
+                // as long as the system is not currently suspended.
+                if (checkChargingGuard && !_isSuspended &&
+                    currentState == 1 && currentCharging && currentPct >= 80)
+                {
+                    shouldNotifyGuard = true;
+                }
+
+                // During sleep/resume suppression window or while locked, silently keep OSD baseline synced
                 if (_isPaused || DateTime.UtcNow.Ticks < _suppressUntilUtcTicks)
                 {
                     _lastLineState = currentState;
-                    return;
                 }
-
-                if (_lastLineState == -1)
+                else if (_lastLineState == -1)
                 {
                     _lastLineState = currentState;
-                    return;
                 }
-
-                // Ignore routine 1% battery ticks where AC line status has not changed
-                if (currentState == _lastLineState)
-                    return;
-
-                _lastLineState = currentState;
-                isPluggedIn = (currentState == 1);
-                batteryPct = currentPct;
-                shouldNotify = true;
+                else if (currentState != _lastLineState)
+                {
+                    _lastLineState = currentState;
+                    isPluggedIn = (currentState == 1);
+                    shouldNotifyOsd = true;
+                }
             }
 
-            if (shouldNotify)
+            if (shouldNotifyGuard)
+            {
+                _uiSync.Post(s =>
+                {
+                    if (_disposed)
+                        return;
+
+                    EventHandler<BatteryChargeObservationEventArgs> handler = BatteryChargeObserved;
+                    if (handler != null)
+                    {
+                        handler(this, (BatteryChargeObservationEventArgs)s);
+                    }
+                }, new BatteryChargeObservationEventArgs(true, isCharging, batteryPct));
+            }
+
+            if (shouldNotifyOsd)
             {
                 _uiSync.Post(s =>
                 {
@@ -244,10 +391,11 @@ namespace ExpertBookOSD
         /// Reads Win32 SYSTEM_POWER_STATUS via SystemInformation.PowerStatus.
         /// Returns false if ACLineStatus is Unknown (255) during transient EC handshake.
         /// </summary>
-        private static bool TryReadPowerStatus(out int lineState, out int batteryPercent)
+        private static bool TryReadPowerStatus(out int lineState, out int batteryPercent, out bool isCharging)
         {
             lineState = -1;
             batteryPercent = -1;
+            isCharging = false;
 
             try
             {
@@ -266,6 +414,8 @@ namespace ExpertBookOSD
                 {
                     return false;
                 }
+
+                isCharging = (ps.BatteryChargeStatus & BatteryChargeStatus.Charging) != 0;
 
                 float life = ps.BatteryLifePercent;
                 if (life >= 0.0f && life <= 1.0f)
@@ -290,6 +440,7 @@ namespace ExpertBookOSD
                 return;
             _disposed = true;
             _isPaused = true;
+            _isSuspended = true;
 
             try { SystemEvents.PowerModeChanged -= OnPowerModeChanged; } catch { }
             try { SystemEvents.SessionSwitch -= OnSessionSwitch; } catch { }
@@ -298,6 +449,12 @@ namespace ExpertBookOSD
             if (hNotify != IntPtr.Zero)
             {
                 try { UnregisterPowerSettingNotification(hNotify); } catch { }
+            }
+
+            IntPtr hDisplay = Interlocked.Exchange(ref _displayNotifyHandle, IntPtr.Zero);
+            if (hDisplay != IntPtr.Zero)
+            {
+                try { UnregisterPowerSettingNotification(hDisplay); } catch { }
             }
         }
 

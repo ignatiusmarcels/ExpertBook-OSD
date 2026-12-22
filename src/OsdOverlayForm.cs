@@ -54,7 +54,7 @@ namespace ExpertBookOSD
         private bool _isVisible;
         private static string _cachedFontFamily;
 
-        public event Action<int> PowerBroadcastReceived;
+        public event Action<int, IntPtr> PowerBroadcastReceived;
 
         public OsdOverlayForm()
         {
@@ -90,10 +90,10 @@ namespace ExpertBookOSD
         {
             if (m.Msg == PowerStatusMonitor.WM_POWERBROADCAST)
             {
-                Action<int> handler = PowerBroadcastReceived;
+                Action<int, IntPtr> handler = PowerBroadcastReceived;
                 if (handler != null)
                 {
-                    try { handler((int)m.WParam.ToInt64()); } catch { }
+                    try { handler((int)m.WParam.ToInt64(), m.LParam); } catch { }
                 }
             }
             base.WndProc(ref m);

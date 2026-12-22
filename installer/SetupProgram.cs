@@ -14,14 +14,14 @@ using Microsoft.Win32;
 [assembly: AssemblyDescription("ASUS ExpertBook OSD Native x64 Installer")]
 [assembly: AssemblyCompany("Custom System Utility")]
 [assembly: AssemblyProduct("ASUS ExpertBook OSD")]
-[assembly: AssemblyVersion("1.4.0.0")]
-[assembly: AssemblyFileVersion("1.4.0.0")]
+[assembly: AssemblyVersion("1.4.1.0")]
+[assembly: AssemblyFileVersion("1.4.1.0")]
 
 namespace ExpertBookOSD.Setup
 {
     internal static class SetupInstaller
     {
-        public const string DisplayVersion = "1.4.0";
+        public const string DisplayVersion = "1.4.1";
         public const string InstallDir = @"C:\Program Files\ExpertBook OSD";
         public const string InstalledExePath = @"C:\Program Files\ExpertBook OSD\ExpertBookOSD.exe";
         public const string InstalledUninstallerPath = @"C:\Program Files\ExpertBook OSD\Uninstall.exe";

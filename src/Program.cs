@@ -9,8 +9,8 @@ using System.Windows.Forms;
 [assembly: AssemblyDescription("ASUS ExpertBook OSD")]
 [assembly: AssemblyCompany("Custom System Utility")]
 [assembly: AssemblyProduct("ASUS ExpertBook OSD")]
-[assembly: AssemblyVersion("1.4.0.0")]
-[assembly: AssemblyFileVersion("1.4.0.0")]
+[assembly: AssemblyVersion("1.4.1.0")]
+[assembly: AssemblyFileVersion("1.4.1.0")]
 
 namespace ExpertBookOSD
 {
@@ -48,16 +48,23 @@ namespace ExpertBookOSD
 
                     if (string.Equals(arg, "--apply-boot", StringComparison.OrdinalIgnoreCase))
                     {
-                        // Executed by NT AUTHORITY\SYSTEM at Windows boot (before login / at lock screen)
-                        // and on power resume to enforce system-wide Battery Care (80% / 100%) in EC & ASUS files.
+                        // Executed by NT AUTHORITY\SYSTEM at Windows boot (before login / at lock screen),
+                        // S4 Hibernate resume, and Modern Standby exit to enforce Battery Care (80% / 100%).
                         AppConfig bootCfg = AppConfig.Load();
-                        BatteryCareStore.SyncAndEnforceOnStartup(null, bootCfg);
+                        int activeLimit = BatteryCareStore.SyncAndEnforceOnStartup(null, bootCfg);
                         if (bootCfg.RememberLastMode)
                         {
                             using (AsusWmiController ctrl = new AsusWmiController())
                             {
                                 ctrl.TrySetMode(bootCfg.LastMode, false);
                             }
+                        }
+
+                        // Second delayed pass beats slow post-boot/post-S4 EC init or ASUSOptimization resume race
+                        if (activeLimit == 80)
+                        {
+                            Thread.Sleep(6000);
+                            BatteryCareStore.EnforceLimitSilent(null, 80);
                         }
                         return 0;
                     }
@@ -98,10 +105,11 @@ namespace ExpertBookOSD
                         if (int.TryParse(args[i + 1], out limitVal) && AppConfig.IsValidBatteryLimit(limitVal))
                         {
                             AppConfig cfg = AppConfig.Load();
-                            bool ok = BatteryCareStore.ApplySystemWide(null, cfg, limitVal);
+                            bool ok = BatteryCareStore.ApplySystemWide(null, cfg, limitVal, false);
                             if (ok)
                             {
                                 SignalNamedEvent(ShowBatteryOsdEventName);
+                                BatteryCareStore.SyncAsusOptimizationServiceBlocking(limitVal);
                             }
                             return ok ? 0 : 2;
                         }

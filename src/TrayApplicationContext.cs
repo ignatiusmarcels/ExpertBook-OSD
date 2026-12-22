@@ -191,9 +191,15 @@ namespace ExpertBookOSD
         private readonly ToolStripMenuItem _startupTaskItem;
 
         private readonly Icon[] _trayIcons = new Icon[3];
+        private readonly object _enforceTimerLock = new object();
         private System.Threading.Timer _startupTrimTimer;
+        private System.Threading.Timer _batteryEnforceTimer;
+        private int _pendingEnforceFollowUpMs;
+        private long _lastSelfHealUtcTicks;
         private bool _lightTaskbar;
         private bool _disposed;
+
+        private const long SelfHealCooldownTicks = TimeSpan.TicksPerSecond * 30;
 
         public TrayApplicationContext(bool silentLaunch)
         {
@@ -352,6 +358,9 @@ namespace ExpertBookOSD
 
             _osd.PowerBroadcastReceived += _powerMonitor.HandlePowerBroadcast;
             _powerMonitor.PowerStatusChanged += OnPowerLineStatusChanged;
+            _powerMonitor.BatteryChargeObserved += OnBatteryChargeObserved;
+            _powerMonitor.SystemSuspending += OnSystemSuspending;
+            _powerMonitor.ModernStandbyExited += OnModernStandbyExited;
             _powerMonitor.Start(_osd.Handle);
 
             SystemEvents.UserPreferenceChanged += OnUserPreferenceChanged;
@@ -504,10 +513,136 @@ namespace ExpertBookOSD
 
         private void OnPowerLineStatusChanged(object sender, PowerStatusChangedEventArgs e)
         {
-            if (!_disposed && _config.OsdPowerStatus)
+            if (_disposed)
+                return;
+
+            int activeLimit = BatteryCareStore.ReadSystemLimit(_config);
+            _config.BatteryCareLimit = activeLimit;
+
+            if (_config.OsdPowerStatus)
             {
-                _config.BatteryCareLimit = BatteryCareStore.ReadSystemLimit(_config);
-                _osd.ShowPowerStatus(e.IsPluggedIn, e.BatteryPercent, _config.BatteryCareLimit);
+                _osd.ShowPowerStatus(e.IsPluggedIn, e.BatteryPercent, activeLimit);
+            }
+
+            // On AC plug-in (Offline -> Online), re-enforce 80% cap after ~2.2s EC handshake settle
+            if (e.IsPluggedIn && activeLimit == 80)
+            {
+                ScheduleBatteryEnforce(2200, 0);
+            }
+        }
+
+        private void OnBatteryChargeObserved(object sender, BatteryChargeObservationEventArgs e)
+        {
+            if (_disposed || !e.IsOnline || !e.IsCharging || e.BatteryPercent < 80)
+                return;
+
+            if (BatteryCareStore.ReadSystemLimit(_config) != 80)
+                return;
+
+            long nowTicks = DateTime.UtcNow.Ticks;
+            long prevTicks = Interlocked.Read(ref _lastSelfHealUtcTicks);
+            if (nowTicks - prevTicks < SelfHealCooldownTicks)
+                return;
+
+            if (Interlocked.CompareExchange(ref _lastSelfHealUtcTicks, nowTicks, prevTicks) != prevTicks)
+                return;
+
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                try
+                {
+                    if (!_disposed && BatteryCareStore.ReadSystemLimit(_config) == 80)
+                    {
+                        BatteryCareStore.EnforceLimitSilent(_wmi, 80);
+                    }
+                }
+                catch
+                {
+                }
+            });
+        }
+
+        private void OnSystemSuspending(object sender, EventArgs e)
+        {
+            if (_disposed)
+                return;
+
+            try
+            {
+                // Synchronously arm EC at 80% before S4 Hibernate / suspend cuts OS power
+                if (BatteryCareStore.ReadSystemLimit(_config) == 80)
+                {
+                    _wmi.TrySetBatteryCareLimit(80);
+                }
+            }
+            catch
+            {
+            }
+        }
+
+        private void OnModernStandbyExited(object sender, EventArgs e)
+        {
+            if (_disposed)
+                return;
+
+            if (BatteryCareStore.ReadSystemLimit(_config) == 80)
+            {
+                // Re-enforce at +2.0s and +6.0s after Modern Standby display wake
+                ScheduleBatteryEnforce(2000, 4000);
+            }
+        }
+
+        private void ScheduleBatteryEnforce(int initialDelayMs, int followUpDelayMs)
+        {
+            lock (_enforceTimerLock)
+            {
+                if (_disposed)
+                    return;
+
+                _pendingEnforceFollowUpMs = followUpDelayMs;
+                if (_batteryEnforceTimer == null)
+                {
+                    _batteryEnforceTimer = new System.Threading.Timer(
+                        OnBatteryEnforceTimerTick,
+                        null,
+                        initialDelayMs,
+                        Timeout.Infinite);
+                }
+                else
+                {
+                    try { _batteryEnforceTimer.Change(initialDelayMs, Timeout.Infinite); } catch { }
+                }
+            }
+        }
+
+        private void OnBatteryEnforceTimerTick(object state)
+        {
+            if (_disposed)
+                return;
+
+            try
+            {
+                int limit = BatteryCareStore.ReadSystemLimit(_config);
+                if (limit == 80)
+                {
+                    BatteryCareStore.EnforceLimitSilent(_wmi, 80);
+                }
+            }
+            catch
+            {
+            }
+
+            lock (_enforceTimerLock)
+            {
+                if (_disposed || _batteryEnforceTimer == null)
+                    return;
+
+                int nextDelay = _pendingEnforceFollowUpMs;
+                _pendingEnforceFollowUpMs = 0;
+                if (nextDelay > 0)
+                {
+                    try { _batteryEnforceTimer.Change(nextDelay, Timeout.Infinite); } catch { }
+                }
             }
         }
 
@@ -771,6 +906,9 @@ namespace ExpertBookOSD
         {
             if (e.Mode == PowerModes.Resume)
             {
+                // Re-enforce at +2.0s and +6.5s after resume to beat late S4 EC init or ASUSOptimization resume race
+                ScheduleBatteryEnforce(2000, 4500);
+
                 System.Threading.Timer resumeTimer = null;
                 resumeTimer = new System.Threading.Timer(_ =>
                 {
@@ -854,6 +992,16 @@ namespace ExpertBookOSD
                 _startupTrimTimer = null;
             }
 
+            lock (_enforceTimerLock)
+            {
+                _pendingEnforceFollowUpMs = 0;
+                if (_batteryEnforceTimer != null)
+                {
+                    try { _batteryEnforceTimer.Dispose(); } catch { }
+                    _batteryEnforceTimer = null;
+                }
+            }
+
             if (_powerMonitor != null)
             {
                 if (_osd != null)
@@ -861,6 +1009,9 @@ namespace ExpertBookOSD
                     _osd.PowerBroadcastReceived -= _powerMonitor.HandlePowerBroadcast;
                 }
                 _powerMonitor.PowerStatusChanged -= OnPowerLineStatusChanged;
+                _powerMonitor.BatteryChargeObserved -= OnBatteryChargeObserved;
+                _powerMonitor.SystemSuspending -= OnSystemSuspending;
+                _powerMonitor.ModernStandbyExited -= OnModernStandbyExited;
                 _powerMonitor.Dispose();
             }
 
