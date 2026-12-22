@@ -11,8 +11,8 @@ using Microsoft.Win32;
 [assembly: AssemblyDescription("ASUS ExpertBook OSD Uninstaller")]
 [assembly: AssemblyCompany("Custom System Utility")]
 [assembly: AssemblyProduct("ASUS ExpertBook OSD")]
-[assembly: AssemblyVersion("1.4.1.0")]
-[assembly: AssemblyFileVersion("1.4.1.0")]
+[assembly: AssemblyVersion("1.4.2.0")]
+[assembly: AssemblyFileVersion("1.4.2.0")]
 
 namespace ExpertBookOSD.Uninstaller
 {

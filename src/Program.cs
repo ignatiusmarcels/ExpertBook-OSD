@@ -9,8 +9,8 @@ using System.Windows.Forms;
 [assembly: AssemblyDescription("ASUS ExpertBook OSD")]
 [assembly: AssemblyCompany("Custom System Utility")]
 [assembly: AssemblyProduct("ASUS ExpertBook OSD")]
-[assembly: AssemblyVersion("1.4.1.0")]
-[assembly: AssemblyFileVersion("1.4.1.0")]
+[assembly: AssemblyVersion("1.4.2.0")]
+[assembly: AssemblyFileVersion("1.4.2.0")]
 
 namespace ExpertBookOSD
 {
@@ -19,6 +19,8 @@ namespace ExpertBookOSD
         private const string MutexName = @"Local\ExpertBook_B1402CBA_ThermalOSD_Mutex";
         private const string ShowOsdEventName = @"Local\ExpertBook_B1402CBA_ThermalOSD_ShowEvent";
         private const string ShowBatteryOsdEventName = @"Local\ExpertBook_B1402CBA_BatteryOSD_ShowEvent";
+
+        private static TrayApplicationContext _activeContext;
 
         [DllImport("user32.dll")]
         private static extern bool SetProcessDpiAwarenessContext(IntPtr dpiFlag);
@@ -188,6 +190,10 @@ namespace ExpertBookOSD
                     return 0;
                 }
 
+                Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
+                Application.ThreadException += OnApplicationThreadException;
+                AppDomain.CurrentDomain.UnhandledException += OnDomainUnhandledException;
+
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
 
@@ -195,6 +201,7 @@ namespace ExpertBookOSD
                 using (EventWaitHandle showBatteryEvent = new EventWaitHandle(false, EventResetMode.AutoReset, ShowBatteryOsdEventName))
                 using (TrayApplicationContext ctx = new TrayApplicationContext(silent))
                 {
+                    _activeContext = ctx;
                     RegisteredWaitHandle waitThermal = ThreadPool.RegisterWaitForSingleObject(
                         showOsdEvent,
                         (state, timedOut) =>
@@ -227,6 +234,7 @@ namespace ExpertBookOSD
                     }
                     finally
                     {
+                        _activeContext = null;
                         waitBattery.Unregister(null);
                         waitThermal.Unregister(null);
                     }
@@ -234,6 +242,32 @@ namespace ExpertBookOSD
             }
 
             return 0;
+        }
+
+        private static void OnApplicationThreadException(object sender, ThreadExceptionEventArgs e)
+        {
+            // Zero-allocation silent recovery so OOM/DWM/GDI+ errors never pop up a blocking .NET modal dialog
+            try
+            {
+                TrayApplicationContext ctx = _activeContext;
+                if (ctx != null)
+                {
+                    ctx.RecoverFromUiError();
+                }
+            }
+            catch
+            {
+            }
+        }
+
+        private static void OnDomainUnhandledException(object sender, UnhandledExceptionEventArgs e)
+        {
+            try
+            {
+            }
+            catch
+            {
+            }
         }
 
         private static bool DoesNamedEventExist(string eventName)

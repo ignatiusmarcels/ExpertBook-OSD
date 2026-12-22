@@ -53,8 +53,10 @@ namespace ExpertBookOSD
         private byte _lastAlpha;
         private bool _isVisible;
         private static string _cachedFontFamily;
+        private static readonly int WM_TASKBARCREATED = RegisterWindowMessage("TaskbarCreated");
 
         public event Action<int, IntPtr> PowerBroadcastReceived;
+        public event EventHandler TaskbarCreated;
 
         public OsdOverlayForm()
         {
@@ -94,6 +96,14 @@ namespace ExpertBookOSD
                 if (handler != null)
                 {
                     try { handler((int)m.WParam.ToInt64(), m.LParam); } catch { }
+                }
+            }
+            else if (WM_TASKBARCREATED != 0 && m.Msg == WM_TASKBARCREATED)
+            {
+                EventHandler taskbarHandler = TaskbarCreated;
+                if (taskbarHandler != null)
+                {
+                    try { taskbarHandler(this, EventArgs.Empty); } catch { }
                 }
             }
             base.WndProc(ref m);
@@ -224,17 +234,52 @@ namespace ExpertBookOSD
 
         private void ShowSquareCard(string label, MonochromeGlyphDrawer drawGlyph)
         {
-            float scale = GetPrimaryDpiScale();
-            Bitmap surface = RenderSquareOsd(label, drawGlyph, scale);
-            PresentSurface(surface, scale);
+            Bitmap surface = null;
+            try
+            {
+                float scale = GetPrimaryDpiScale();
+                surface = RenderSquareOsd(label, drawGlyph, scale);
+                Bitmap toPresent = surface;
+                surface = null;
+                PresentSurface(toPresent, scale);
+            }
+            catch
+            {
+                if (surface != null)
+                {
+                    try { surface.Dispose(); } catch { }
+                }
+                HideSafe();
+            }
         }
 
         private void PresentSurface(Bitmap surface, float scale)
         {
+            if (surface == null)
+            {
+                HideSafe();
+                return;
+            }
+
+            Screen screen = Screen.PrimaryScreen;
+            if (screen == null)
+            {
+                Screen[] all = Screen.AllScreens;
+                if (all != null && all.Length > 0)
+                {
+                    screen = all[0];
+                }
+            }
+            if (screen == null)
+            {
+                try { surface.Dispose(); } catch { }
+                HideSafe();
+                return;
+            }
+
             DisposeSurface();
             _cachedSurface = surface;
 
-            Screen screen = Screen.PrimaryScreen ?? Screen.AllScreens[0];
             Rectangle work = screen.WorkingArea;
 
             // Centered horizontally in lower-middle screen area, well clear of taskbar
@@ -268,59 +313,83 @@ namespace ExpertBookOSD
 
         private void OnAnimationTick(object sender, EventArgs e)
         {
-            if (IsDisposed || _cachedSurface == null)
+            try
+            {
+                if (IsDisposed || _cachedSurface == null)
+                {
+                    HideSafe();
+                    return;
+                }
+
+                double elapsed = (DateTime.UtcNow - _shownAtUtc).TotalMilliseconds;
+                double total = FadeInMs + HoldMs + FadeOutMs;
+
+                if (elapsed >= total)
+                {
+                    HideSafe();
+                    return;
+                }
+
+                byte alpha;
+                if (elapsed < FadeInMs)
+                {
+                    double t = Math.Max(0.0, Math.Min(1.0, elapsed / FadeInMs));
+                    double eased = 1.0 - (1.0 - t) * (1.0 - t);
+                    alpha = (byte)Math.Round(255.0 * eased);
+                }
+                else if (elapsed < FadeInMs + HoldMs)
+                {
+                    alpha = 255;
+                }
+                else
+                {
+                    double t = (elapsed - FadeInMs - HoldMs) / FadeOutMs;
+                    t = Math.Max(0.0, Math.Min(1.0, t));
+                    double inv = 1.0 - t;
+                    alpha = (byte)Math.Round(255.0 * (inv * inv * inv));
+                }
+
+                if (alpha != _lastAlpha)
+                {
+                    ApplyLayeredBitmap(alpha);
+                }
+            }
+            catch
+            {
+                HideSafe();
+            }
+        }
+
+        public void HideSafe()
+        {
+            try
             {
                 HideOverlay();
-                return;
             }
-
-            double elapsed = (DateTime.UtcNow - _shownAtUtc).TotalMilliseconds;
-            double total = FadeInMs + HoldMs + FadeOutMs;
-
-            if (elapsed >= total)
+            catch
             {
-                HideOverlay();
-                return;
-            }
-
-            byte alpha;
-            if (elapsed < FadeInMs)
-            {
-                double t = Math.Max(0.0, Math.Min(1.0, elapsed / FadeInMs));
-                double eased = 1.0 - (1.0 - t) * (1.0 - t);
-                alpha = (byte)Math.Round(255.0 * eased);
-            }
-            else if (elapsed < FadeInMs + HoldMs)
-            {
-                alpha = 255;
-            }
-            else
-            {
-                double t = (elapsed - FadeInMs - HoldMs) / FadeOutMs;
-                t = Math.Max(0.0, Math.Min(1.0, t));
-                double inv = 1.0 - t;
-                alpha = (byte)Math.Round(255.0 * (inv * inv * inv));
-            }
-
-            if (alpha != _lastAlpha)
-            {
-                ApplyLayeredBitmap(alpha);
             }
         }
 
         private void HideOverlay()
         {
-            _animTimer.Stop();
+            try { _animTimer.Stop(); } catch { }
             _isVisible = false;
             _lastAlpha = 0;
 
-            if (IsHandleCreated && !IsDisposed)
+            try
             {
-                ShowWindow(Handle, SW_HIDE);
+                if (IsHandleCreated && !IsDisposed)
+                {
+                    ShowWindow(Handle, SW_HIDE);
+                }
+            }
+            catch
+            {
             }
 
             // Immediately release the GDI+ ARGB surface bitmap when hidden to keep Working Set minimal
-            DisposeSurface();
+            try { DisposeSurface(); } catch { }
         }
 
         private Bitmap RenderSquareOsd(string label, MonochromeGlyphDrawer drawGlyph, float scale)
@@ -486,6 +555,12 @@ namespace ExpertBookOSD
 
             try
             {
+                if (screenDc == IntPtr.Zero || memDc == IntPtr.Zero)
+                {
+                    HideSafe();
+                    return;
+                }
+
                 hBitmap = _cachedSurface.GetHbitmap(Color.FromArgb(0));
                 oldBitmap = SelectObject(memDc, hBitmap);
 
@@ -617,6 +692,9 @@ namespace ExpertBookOSD
 
         [DllImport("user32.dll")]
         private static extern uint GetDpiForWindow(IntPtr hwnd);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern int RegisterWindowMessage(string lpString);
 
         #endregion
     }

@@ -98,59 +98,65 @@ namespace ExpertBookOSD
 
         private IntPtr HookCallback(int nCode, IntPtr wParam, IntPtr lParam)
         {
-            if (nCode >= 0 && !_isPaused && !_disposed)
+            try
             {
-                int vkCode = Marshal.ReadInt32(lParam);
+                if (nCode >= 0 && !_isPaused && !_disposed)
+                {
+                    int vkCode = Marshal.ReadInt32(lParam);
 
-                if (vkCode == VK_CAPITAL)
-                {
-                    int msg = wParam.ToInt32();
-                    if (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN || msg == WM_KEYUP || msg == WM_SYSKEYUP)
+                    if (vkCode == VK_CAPITAL)
                     {
-                        _pendingCapsCheck = true;
-                        if (!_settleTimer.Enabled)
+                        int msg = wParam.ToInt32();
+                        if (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN || msg == WM_KEYUP || msg == WM_SYSKEYUP)
                         {
-                            _settleTimer.Start();
-                        }
-                    }
-                }
-                else if (vkCode == VK_INSERT)
-                {
-                    int msg = wParam.ToInt32();
-                    if (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN)
-                    {
-                        if (!_insertPhysicallyDown)
-                        {
-                            _insertPhysicallyDown = true;
-                            int flags = Marshal.ReadInt32(lParam, 8);
-                            if (!AreModifiersPressed(flags))
+                            _pendingCapsCheck = true;
+                            if (!_settleTimer.Enabled)
                             {
-                                _pendingInsertToggle = true;
-                                if (!_settleTimer.Enabled)
-                                {
-                                    _settleTimer.Start();
-                                }
+                                _settleTimer.Start();
                             }
                         }
                     }
-                    else if (msg == WM_KEYUP || msg == WM_SYSKEYUP)
+                    else if (vkCode == VK_INSERT)
                     {
-                        _insertPhysicallyDown = false;
-                    }
-                }
-                else if (_capsLockOn && (vkCode == VK_SHIFT || vkCode == VK_LSHIFT || vkCode == VK_RSHIFT))
-                {
-                    // Support Windows "Press the SHIFT key to turn off Caps Lock" option
-                    int msg = wParam.ToInt32();
-                    if (msg == WM_KEYDOWN || msg == WM_KEYUP)
-                    {
-                        _pendingCapsCheck = true;
-                        if (!_settleTimer.Enabled)
+                        int msg = wParam.ToInt32();
+                        if (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN)
                         {
-                            _settleTimer.Start();
+                            if (!_insertPhysicallyDown)
+                            {
+                                _insertPhysicallyDown = true;
+                                int flags = Marshal.ReadInt32(lParam, 8);
+                                if (!AreModifiersPressed(flags))
+                                {
+                                    _pendingInsertToggle = true;
+                                    if (!_settleTimer.Enabled)
+                                    {
+                                        _settleTimer.Start();
+                                    }
+                                }
+                            }
+                        }
+                        else if (msg == WM_KEYUP || msg == WM_SYSKEYUP)
+                        {
+                            _insertPhysicallyDown = false;
+                        }
+                    }
+                    else if (_capsLockOn && (vkCode == VK_SHIFT || vkCode == VK_LSHIFT || vkCode == VK_RSHIFT))
+                    {
+                        // Support Windows "Press the SHIFT key to turn off Caps Lock" option
+                        int msg = wParam.ToInt32();
+                        if (msg == WM_KEYDOWN || msg == WM_KEYUP)
+                        {
+                            _pendingCapsCheck = true;
+                            if (!_settleTimer.Enabled)
+                            {
+                                _settleTimer.Start();
+                            }
                         }
                     }
                 }
+            }
+            catch
+            {
             }
 
             return CallNextHookEx(_hookHandle, nCode, wParam, lParam);
@@ -158,50 +164,57 @@ namespace ExpertBookOSD
 
         private void OnSettleTimerTick(object sender, EventArgs e)
         {
-            _settleTimer.Stop();
-            if (_disposed || _isPaused)
-            {
-                _pendingCapsCheck = false;
-                _pendingInsertToggle = false;
-                return;
-            }
+            try { _settleTimer.Stop(); } catch { }
 
-            if (_pendingCapsCheck)
+            try
             {
-                _pendingCapsCheck = false;
-                bool currentCaps = IsKeyToggled(VK_CAPITAL);
-                if (currentCaps != _capsLockOn)
+                if (_disposed || _isPaused)
                 {
-                    _capsLockOn = currentCaps;
-                    EventHandler<BoolToggleEventArgs> handler = CapsLockChanged;
+                    _pendingCapsCheck = false;
+                    _pendingInsertToggle = false;
+                    return;
+                }
+
+                if (_pendingCapsCheck)
+                {
+                    _pendingCapsCheck = false;
+                    bool currentCaps = IsKeyToggled(VK_CAPITAL);
+                    if (currentCaps != _capsLockOn)
+                    {
+                        _capsLockOn = currentCaps;
+                        EventHandler<BoolToggleEventArgs> handler = CapsLockChanged;
+                        if (handler != null)
+                        {
+                            handler(this, new BoolToggleEventArgs(currentCaps));
+                        }
+                    }
+                }
+
+                if (_pendingInsertToggle)
+                {
+                    _pendingInsertToggle = false;
+
+                    // Read GetKeyState(VK_INSERT) & 0x0001; if the foreground app owns its own Win32 thread
+                    // input queue (where background GetKeyState(0x2D) doesn't flip), advance logical toggle state.
+                    bool osToggle = IsKeyToggled(VK_INSERT);
+                    if (osToggle != _insertOvertype)
+                    {
+                        _insertOvertype = osToggle;
+                    }
+                    else
+                    {
+                        _insertOvertype = !_insertOvertype;
+                    }
+
+                    EventHandler<BoolToggleEventArgs> handler = InsertModeChanged;
                     if (handler != null)
                     {
-                        handler(this, new BoolToggleEventArgs(currentCaps));
+                        handler(this, new BoolToggleEventArgs(_insertOvertype));
                     }
                 }
             }
-
-            if (_pendingInsertToggle)
+            catch
             {
-                _pendingInsertToggle = false;
-
-                // Read GetKeyState(VK_INSERT) & 0x0001; if the foreground app owns its own Win32 thread
-                // input queue (where background GetKeyState(0x2D) doesn't flip), advance logical toggle state.
-                bool osToggle = IsKeyToggled(VK_INSERT);
-                if (osToggle != _insertOvertype)
-                {
-                    _insertOvertype = osToggle;
-                }
-                else
-                {
-                    _insertOvertype = !_insertOvertype;
-                }
-
-                EventHandler<BoolToggleEventArgs> handler = InsertModeChanged;
-                if (handler != null)
-                {
-                    handler(this, new BoolToggleEventArgs(_insertOvertype));
-                }
             }
         }
 

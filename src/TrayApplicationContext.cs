@@ -357,6 +357,7 @@ namespace ExpertBookOSD
             _kbdHook.Start();
 
             _osd.PowerBroadcastReceived += _powerMonitor.HandlePowerBroadcast;
+            _osd.TaskbarCreated += OnTaskbarCreated;
             _powerMonitor.PowerStatusChanged += OnPowerLineStatusChanged;
             _powerMonitor.BatteryChargeObserved += OnBatteryChargeObserved;
             _powerMonitor.SystemSuspending += OnSystemSuspending;
@@ -425,22 +426,59 @@ namespace ExpertBookOSD
             return item;
         }
 
+        public void RecoverFromUiError()
+        {
+            try
+            {
+                if (_osd != null)
+                {
+                    _osd.HideSafe();
+                }
+            }
+            catch
+            {
+            }
+        }
+
+        private void OnTaskbarCreated(object sender, EventArgs e)
+        {
+            if (_disposed || _notifyIcon == null)
+                return;
+
+            try
+            {
+                _notifyIcon.Visible = false;
+                _notifyIcon.Visible = true;
+                UpdateTrayVisuals(_wmi.CurrentMode, _wmi.IsConnected);
+            }
+            catch
+            {
+            }
+        }
+
         public void ShowCurrentOsdThreadSafe()
         {
             _uiSync.Post(state =>
             {
-                if (_disposed)
-                    return;
+                try
+                {
+                    if (_disposed)
+                        return;
 
-                ThermalMode current;
-                if (_wmi.TryReadMode(out current))
-                {
-                    UpdateTrayVisuals(current, true);
-                    _osd.ShowMode(current);
+                    ThermalMode current;
+                    if (_wmi.TryReadMode(out current))
+                    {
+                        UpdateTrayVisuals(current, true);
+                        _osd.ShowMode(current);
+                    }
+                    else
+                    {
+                        _osd.ShowMode(_wmi.CurrentMode);
+                    }
                 }
-                else
+                catch
                 {
-                    _osd.ShowMode(_wmi.CurrentMode);
+                    RecoverFromUiError();
                 }
             }, null);
         }
@@ -449,16 +487,23 @@ namespace ExpertBookOSD
         {
             _uiSync.Post(state =>
             {
-                if (_disposed)
-                    return;
-
-                _config.BatteryCareLimit = BatteryCareStore.ReadSystemLimit(_config);
-                _config.BatteryCareConfigured = true;
-
-                UpdateTrayVisuals(_wmi.CurrentMode, _wmi.IsConnected);
-                if (_config.OsdBatteryCare)
+                try
                 {
-                    _osd.ShowBatteryCare(_config.BatteryCareLimit);
+                    if (_disposed)
+                        return;
+
+                    _config.BatteryCareLimit = BatteryCareStore.ReadSystemLimit(_config);
+                    _config.BatteryCareConfigured = true;
+
+                    UpdateTrayVisuals(_wmi.CurrentMode, _wmi.IsConnected);
+                    if (_config.OsdBatteryCare)
+                    {
+                        _osd.ShowBatteryCare(_config.BatteryCareLimit);
+                    }
+                }
+                catch
+                {
+                    RecoverFromUiError();
                 }
             }, null);
         }
@@ -513,21 +558,28 @@ namespace ExpertBookOSD
 
         private void OnPowerLineStatusChanged(object sender, PowerStatusChangedEventArgs e)
         {
-            if (_disposed)
-                return;
-
-            int activeLimit = BatteryCareStore.ReadSystemLimit(_config);
-            _config.BatteryCareLimit = activeLimit;
-
-            if (_config.OsdPowerStatus)
+            try
             {
-                _osd.ShowPowerStatus(e.IsPluggedIn, e.BatteryPercent, activeLimit);
+                if (_disposed)
+                    return;
+
+                int activeLimit = BatteryCareStore.ReadSystemLimit(_config);
+                _config.BatteryCareLimit = activeLimit;
+
+                if (_config.OsdPowerStatus)
+                {
+                    _osd.ShowPowerStatus(e.IsPluggedIn, e.BatteryPercent, activeLimit);
+                }
+
+                // On AC plug-in (Offline -> Online), re-enforce 80% cap after ~2.2s EC handshake settle
+                if (e.IsPluggedIn && activeLimit == 80)
+                {
+                    ScheduleBatteryEnforce(2200, 0);
+                }
             }
-
-            // On AC plug-in (Offline -> Online), re-enforce 80% cap after ~2.2s EC handshake settle
-            if (e.IsPluggedIn && activeLimit == 80)
+            catch
             {
-                ScheduleBatteryEnforce(2200, 0);
+                RecoverFromUiError();
             }
         }
 
@@ -759,44 +811,50 @@ namespace ExpertBookOSD
 
         private void OnMenuOpening(object sender, System.ComponentModel.CancelEventArgs e)
         {
-            _config.BatteryCareLimit = BatteryCareStore.ReadSystemLimit(_config);
-
-            ThermalMode current;
-            if (_wmi.TryReadMode(out current))
+            try
             {
-                UpdateTrayVisuals(current, true);
+                _config.BatteryCareLimit = BatteryCareStore.ReadSystemLimit(_config);
+
+                ThermalMode current;
+                if (_wmi.TryReadMode(out current))
+                {
+                    UpdateTrayVisuals(current, true);
+                }
+                else
+                {
+                    current = _wmi.CurrentMode;
+                }
+
+                _balancedItem.Checked = (current == ThermalMode.Balanced);
+                _whisperItem.Checked = (current == ThermalMode.Whisper);
+                _performanceItem.Checked = (current == ThermalMode.Performance);
+
+                _balancedItem.Font = (current == ThermalMode.Balanced) ? _boldMenuFont : _regularMenuFont;
+                _whisperItem.Font = (current == ThermalMode.Whisper) ? _boldMenuFont : _regularMenuFont;
+                _performanceItem.Font = (current == ThermalMode.Performance) ? _boldMenuFont : _regularMenuFont;
+
+                bool is80 = _config.IsBatteryCareEnabled;
+                _batteryCareItem.Checked = is80;
+                _batteryCareItem.Font = is80 ? _boldMenuFont : _regularMenuFont;
+                _force80Item.Checked = is80;
+                _force100Item.Checked = !is80;
+
+                _osdTouchpadItem.Checked = _config.OsdTouchpad;
+                _osdBacklightItem.Checked = _config.OsdKeyboardBacklight;
+                _osdMicItem.Checked = _config.OsdMicrophone;
+                _osdFnLockItem.Checked = _config.OsdFnLock;
+                _osdCapsItem.Checked = _config.OsdCapsLock;
+                _osdInsertItem.Checked = _config.OsdInsertMode;
+                _osdThermalItem.Checked = _config.OsdThermalMode;
+                _osdBatteryItem.Checked = _config.OsdBatteryCare;
+                _osdPowerStatusItem.Checked = _config.OsdPowerStatus;
+
+                _rememberModeItem.Checked = _config.RememberLastMode;
+                _startupTaskItem.Checked = StartupManager.IsStartupTaskRegistered();
             }
-            else
+            catch
             {
-                current = _wmi.CurrentMode;
             }
-
-            _balancedItem.Checked = (current == ThermalMode.Balanced);
-            _whisperItem.Checked = (current == ThermalMode.Whisper);
-            _performanceItem.Checked = (current == ThermalMode.Performance);
-
-            _balancedItem.Font = (current == ThermalMode.Balanced) ? _boldMenuFont : _regularMenuFont;
-            _whisperItem.Font = (current == ThermalMode.Whisper) ? _boldMenuFont : _regularMenuFont;
-            _performanceItem.Font = (current == ThermalMode.Performance) ? _boldMenuFont : _regularMenuFont;
-
-            bool is80 = _config.IsBatteryCareEnabled;
-            _batteryCareItem.Checked = is80;
-            _batteryCareItem.Font = is80 ? _boldMenuFont : _regularMenuFont;
-            _force80Item.Checked = is80;
-            _force100Item.Checked = !is80;
-
-            _osdTouchpadItem.Checked = _config.OsdTouchpad;
-            _osdBacklightItem.Checked = _config.OsdKeyboardBacklight;
-            _osdMicItem.Checked = _config.OsdMicrophone;
-            _osdFnLockItem.Checked = _config.OsdFnLock;
-            _osdCapsItem.Checked = _config.OsdCapsLock;
-            _osdInsertItem.Checked = _config.OsdInsertMode;
-            _osdThermalItem.Checked = _config.OsdThermalMode;
-            _osdBatteryItem.Checked = _config.OsdBatteryCare;
-            _osdPowerStatusItem.Checked = _config.OsdPowerStatus;
-
-            _rememberModeItem.Checked = _config.RememberLastMode;
-            _startupTaskItem.Checked = StartupManager.IsStartupTaskRegistered();
         }
 
         private void OnToggleRememberMode(object sender, EventArgs e)
@@ -843,62 +901,90 @@ namespace ExpertBookOSD
         {
             _uiSync.Post(state =>
             {
-                if (_disposed)
-                    return;
-
-                ThermalMode mode = e.Mode;
-                UpdateTrayVisuals(mode, true);
-
-                if (e.TriggeredExternally && _config.RememberLastMode)
+                try
                 {
-                    _config.LastMode = mode;
-                    _config.Save();
+                    if (_disposed)
+                        return;
+
+                    ThermalMode mode = e.Mode;
+                    UpdateTrayVisuals(mode, true);
+
+                    if (e.TriggeredExternally && _config.RememberLastMode)
+                    {
+                        _config.LastMode = mode;
+                        _config.Save();
+                    }
+
+                    if (_config.OsdThermalMode && (e.TriggeredExternally || _config.ShowOsdOnManualSwitch))
+                    {
+                        _osd.ShowMode(mode);
+                    }
                 }
-
-                if (_config.OsdThermalMode && (e.TriggeredExternally || _config.ShowOsdOnManualSwitch))
+                catch
                 {
-                    _osd.ShowMode(mode);
+                    RecoverFromUiError();
                 }
             }, null);
         }
 
         private void UpdateTrayVisuals(ThermalMode mode, bool wmiOk)
         {
-            int idx = (int)mode;
-            if (idx < 0 || idx > 2)
-                idx = 0;
+            try
+            {
+                int idx = (int)mode;
+                if (idx < 0 || idx > 2)
+                    idx = 0;
 
-            _notifyIcon.Icon = _trayIcons[idx];
+                if (_trayIcons[idx] != null)
+                {
+                    _notifyIcon.Icon = _trayIcons[idx];
+                }
 
-            ThermalModeInfo info = ThermalModeInfo.FromMode(mode);
-            string tip = wmiOk
-                ? string.Format("{0} \u2022 Battery {1}%", info.TrayLabel, _config.BatteryCareLimit)
-                : "ExpertBook Control: WMI Unavailable (Run as Admin)";
+                ThermalModeInfo info = ThermalModeInfo.FromMode(mode);
+                string tip = wmiOk
+                    ? string.Format("{0} \u2022 Battery {1}%", info.TrayLabel, _config.BatteryCareLimit)
+                    : "ExpertBook Control: WMI Unavailable (Run as Admin)";
 
-            if (tip.Length >= 63)
-                tip = tip.Substring(0, 62);
+                if (tip.Length >= 63)
+                    tip = tip.Substring(0, 62);
 
-            _notifyIcon.Text = tip;
+                _notifyIcon.Text = tip;
+            }
+            catch
+            {
+            }
         }
 
         private void OnUserPreferenceChanged(object sender, UserPreferenceChangedEventArgs e)
         {
-            bool light = IconRenderer.IsSystemLightTaskbar();
-            if (light != _lightTaskbar)
+            try
             {
-                _lightTaskbar = light;
-                RebuildTrayIcons();
-                UpdateTrayVisuals(_wmi.CurrentMode, _wmi.IsConnected);
+                bool light = IconRenderer.IsSystemLightTaskbar();
+                if (light != _lightTaskbar)
+                {
+                    _lightTaskbar = light;
+                    RebuildTrayIcons();
+                    UpdateTrayVisuals(_wmi.CurrentMode, _wmi.IsConnected);
+                }
+            }
+            catch
+            {
             }
         }
 
         private void OnSessionSwitch(object sender, SessionSwitchEventArgs e)
         {
-            if (e.Reason == SessionSwitchReason.SessionUnlock ||
-                e.Reason == SessionSwitchReason.ConsoleConnect)
+            try
             {
-                _config.BatteryCareLimit = BatteryCareStore.ReadSystemLimit(_config);
-                UpdateTrayVisuals(_wmi.CurrentMode, _wmi.IsConnected);
+                if (e.Reason == SessionSwitchReason.SessionUnlock ||
+                    e.Reason == SessionSwitchReason.ConsoleConnect)
+                {
+                    _config.BatteryCareLimit = BatteryCareStore.ReadSystemLimit(_config);
+                    UpdateTrayVisuals(_wmi.CurrentMode, _wmi.IsConnected);
+                }
+            }
+            catch
+            {
             }
         }
 
@@ -946,11 +1032,29 @@ namespace ExpertBookOSD
 
         private void RebuildTrayIcons()
         {
+            Icon new0 = null;
+            Icon new1 = null;
+            Icon new2 = null;
+
+            try
+            {
+                new0 = IconRenderer.CreateTrayIcon(ThermalMode.Balanced, _lightTaskbar);
+                new1 = IconRenderer.CreateTrayIcon(ThermalMode.Whisper, _lightTaskbar);
+                new2 = IconRenderer.CreateTrayIcon(ThermalMode.Performance, _lightTaskbar);
+            }
+            catch
+            {
+                if (new0 != null) { try { new0.Dispose(); } catch { } }
+                if (new1 != null) { try { new1.Dispose(); } catch { } }
+                if (new2 != null) { try { new2.Dispose(); } catch { } }
+                return;
+            }
+
             Icon[] oldIcons = new Icon[] { _trayIcons[0], _trayIcons[1], _trayIcons[2] };
 
-            _trayIcons[0] = IconRenderer.CreateTrayIcon(ThermalMode.Balanced, _lightTaskbar);
-            _trayIcons[1] = IconRenderer.CreateTrayIcon(ThermalMode.Whisper, _lightTaskbar);
-            _trayIcons[2] = IconRenderer.CreateTrayIcon(ThermalMode.Performance, _lightTaskbar);
+            _trayIcons[0] = new0;
+            _trayIcons[1] = new1;
+            _trayIcons[2] = new2;
 
             foreach (Icon old in oldIcons)
             {
@@ -1007,6 +1111,7 @@ namespace ExpertBookOSD
                 if (_osd != null)
                 {
                     _osd.PowerBroadcastReceived -= _powerMonitor.HandlePowerBroadcast;
+                    _osd.TaskbarCreated -= OnTaskbarCreated;
                 }
                 _powerMonitor.PowerStatusChanged -= OnPowerLineStatusChanged;
                 _powerMonitor.BatteryChargeObserved -= OnBatteryChargeObserved;
